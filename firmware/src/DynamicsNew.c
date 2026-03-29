@@ -1,6 +1,8 @@
 #include <stdio.h>
 #include <math.h>
 #include "DynamicsNew.h"
+#include "RocketVariables.h"
+#include "esp_timer.h"
 
 // ---- helpers ----
 float ABS(float a) { return (a < 0.0f) ? -a : a; }
@@ -12,24 +14,24 @@ float f1(float s1, float s2) {
     return s2;
 }
 
-float f2(float s1, float s2, float Ft, float Cd) {
-    return (1.0f/m)*(Ft - 0.5f*rho*Cd*A*s2*s2 - m*g);
+float f2(float s1, float s2, float Ft, float Cd, float m) {
+  return (1.0f/m)*(Ft - 0.5f * rho * Cd * A * s2*s2 - m * g);
 }
 
 // RK4 
-void rk4(float *s1, float *s2, float Ft, float Cd, float dt) {
+void rk4(float *s1, float *s2, float Ft, float Cd, float m, float dt) {
 
     float k1_1 = f1(*s1, *s2);
-    float k1_2 = f2(*s1, *s2, Ft, Cd);
+    float k1_2 = f2(*s1, *s2, Ft, Cd, m);
 
     float k2_1 = f1(*s1 + 0.5f*dt*k1_1, *s2 + 0.5f*dt*k1_2);
-    float k2_2 = f2(*s1 + 0.5f*dt*k1_1, *s2 + 0.5f*dt*k1_2, Ft, Cd);
+    float k2_2 = f2(*s1 + 0.5f*dt*k1_1, *s2 + 0.5f*dt*k1_2, Ft, Cd, m);
 
     float k3_1 = f1(*s1 + 0.5f*dt*k2_1, *s2 + 0.5f*dt*k2_2);
-    float k3_2 = f2(*s1 + 0.5f*dt*k2_1, *s2 + 0.5f*dt*k2_2, Ft, Cd);
+    float k3_2 = f2(*s1 + 0.5f*dt*k2_1, *s2 + 0.5f*dt*k2_2, Ft, Cd, m);
 
     float k4_1 = f1(*s1 + dt*k3_1, *s2 + dt*k3_2);
-    float k4_2 = f2(*s1 + dt*k3_1, *s2 + dt*k3_2, Ft, Cd);
+    float k4_2 = f2(*s1 + dt*k3_1, *s2 + dt*k3_2, Ft, Cd, m);
 
     *s1 += (dt/6.0f)*(k1_1 + 2*k2_1 + 2*k3_1 + k4_1);
     *s2 += (dt/6.0f)*(k1_2 + 2*k2_2 + 2*k3_2 + k4_2);
@@ -37,7 +39,7 @@ void rk4(float *s1, float *s2, float Ft, float Cd, float dt) {
 
 // Getting Cd as a function of control input
 float GetCd(float u) {
-    float min_Cd = Cd_unc;
+    float min_Cd = base_Cd;
     float max_Cd = 1.5f;
 
     float Cd = (max_Cd - min_Cd)/70.0f * u + min_Cd;
@@ -47,16 +49,16 @@ float GetCd(float u) {
 }
 
 // this funnction predicts apogee of the rocket given current altitude, velocity, and control input
-float PredictApogee(float h, float v, float u) {
+float PredictApogee(float h_sim_predict, float v_sim_predict, float u) {
 
   float dt_predict = 0.01f;   // slightly bigger for speed - smaller more accurate - doesnt have to be same as control loop
   float Cd = GetCd(u); // replace with cfd lookup
 
-  while (v > 0.0f) {
-    rk4(&h, &v, 0.0f, Cd, dt_predict);
+  while (v_sim_predict > 0.0f) {
+    rk4(&h_sim_predict, &v_sim_predict, 0.0f, Cd, m_final, dt_predict);
   }
 
-  return h;
+  return h_sim_predict;
 }
 
 // this functions finds the control input that minimising the error between predicted apogee and target apogee
@@ -96,9 +98,10 @@ int LaunchDetected() {
 // this function returns 1 if coast phase has been detected
 // uses both accelerometer data and time since launch - can place weightings on each
 // - should use interrupt
-int CoastDetected() {
+int CoastDetected(int launch_time) {
     // need to update to use accelerometer
-  if (time_since_launch > (burn_time + active_time_offset)) {
+  int time_since_launch = esp_timer_get_time() - launch_time;
+  if (time_since_launch > (float)((burn_time + active_time_offset)*1000000.0f)) {
     return 1;
   } else {
     return 0;
@@ -109,7 +112,13 @@ int CoastDetected() {
 // this function returns 1 if apogee is detected
 // should use interrupt
 int ApogeeDetected() {
-  if (v < 100 && h > 100)
+  // need to update to only return 1 if velocity is held near 0 for certain time
+  if (state.v < 3.0 && state.h > 100.0) {
+    return 1;
+  } else {
+    return 0;
+  }
+
 }
 
 // i want control loop to run at fixed frequency - using timer/interupt?

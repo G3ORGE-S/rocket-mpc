@@ -2,196 +2,153 @@
 #include <math.h>
 #include "freertos/FreeRTOS.h"
 #include "freertos/task.h"
+#include "driver/ledc.h"
+#include "esp_timer.h"
 
-// ---- constants ----
-float g = 9.81f;
-float rho = 1.0f;
+#include "DynamicsNew.h"
+#include "RocketVariables.h"
 
-// rocket parameters
-float A = 3.1415962f*(0.084f/2.0f)*(0.084f/2.0f);
-float m_initial = 2.5;
-float m_final = 2;
-
-
-float Cd_active = 0.5f;
+// ---- globals ----
+volatile int control_flag = 0;
 
 // control
-float href = 475.0f;
-float u_max = 70.0f;
-float u_min = 0.0f;
+float u = 0.0f;
+float u_prev = 0.0f;
 
-// ---- helpers ----
-float ABS(float a) { return (a < 0.0f) ? -a : a; }
-float MIN(float a, float b) { return (a < b) ? a : b; }
-float MAX(float a, float b) { return (a > b) ? a : b; }
+// params
+float dt = 0.02f; // 50 Hz
 
-// ---- dynamics ----
-float f1(float s1, float s2) {
-    return s2;
+// sim stuff 
+// inject h = 100m and v = 150m/s when coast detected  - NOT FOR REALTIME USE
+int sim_status = 1; // INJECTING SENSOR DATA - NOT FOR REAL FLIGHT USE
+
+float h_coast_start_sim = 100.0f;
+float v_coast_start_sim = 150.0f;
+
+
+// logging
+#define MAX_SIZE 1000
+int iteration = 0;
+float altitude_history[MAX_SIZE];
+float velocity_history[MAX_SIZE];
+float control_input_history[MAX_SIZE];
+float time_history[MAX_SIZE];
+
+// ---- TIMER ISR ----
+void IRAM_ATTR timer_isr(void* arg) {
+    control_flag = 1;
 }
 
-float f2(float s1, float s2, float Ft, float Cd) {
-    return (1.0f/m)*(Ft - 0.5f*rho*Cd*A*s2*s2 - m*g);
+void setup_timer() {
+
+    const esp_timer_create_args_t timer_args = {
+        .callback = &timer_isr,
+        .name = "control_timer"
+    };
+
+    esp_timer_handle_t timer;
+    esp_timer_create(&timer_args, &timer);
+
+    // 20 ms = 50 Hz
+    esp_timer_start_periodic(timer, 20000);
 }
 
-// RK4 
-void rk4(float *s1, float *s2, float Ft, float Cd, float dt) {
+// void setup_servo() {
 
-    float k1_1 = f1(*s1, *s2);
-    float k1_2 = f2(*s1, *s2, Ft, Cd);
+//     ledc_timer_config_t timer = {
+//         .speed_mode = LEDC_LOW_SPEED_MODE,
+//         .timer_num = LEDC_TIMER_0,
+//         .duty_resolution = LEDC_TIMER_16_BIT,
+//         .freq_hz = 50
+//     };
+//     ledc_timer_config(&timer);
 
-    float k2_1 = f1(*s1 + 0.5f*dt*k1_1, *s2 + 0.5f*dt*k1_2);
-    float k2_2 = f2(*s1 + 0.5f*dt*k1_1, *s2 + 0.5f*dt*k1_2, Ft, Cd);
+//     ledc_channel_config_t channel = {
+//         .gpio_num = 18,
+//         .speed_mode = LEDC_LOW_SPEED_MODE,
+//         .channel = LEDC_CHANNEL_0,
+//         .timer_sel = LEDC_TIMER_0,
+//         .duty = 0
+//     };
+//     ledc_channel_config(&channel);
+// }
 
-    float k3_1 = f1(*s1 + 0.5f*dt*k2_1, *s2 + 0.5f*dt*k2_2);
-    float k3_2 = f2(*s1 + 0.5f*dt*k2_1, *s2 + 0.5f*dt*k2_2, Ft, Cd);
+// void set_servo(float angle) {
 
-    float k4_1 = f1(*s1 + dt*k3_1, *s2 + dt*k3_2);
-    float k4_2 = f2(*s1 + dt*k3_1, *s2 + dt*k3_2, Ft, Cd);
+//     // clamp
+//     if (angle < 0.0f) angle = 0.0f;
+//     if (angle > 70.0f) angle = 70.0f;
 
-    *s1 += (dt/6.0f)*(k1_1 + 2*k2_1 + 2*k3_1 + k4_1);
-    *s2 += (dt/6.0f)*(k1_2 + 2*k2_2 + 2*k3_2 + k4_2);
-}
+//     // map to pulse (~1ms–2ms)
+//     float duty = 3277 + (angle / 70.0f) * 3277;
 
-// Getting Cd as a function of control input
-float GetCd(float u) {
-    float min_Cd = Cd_unc;
-    float max_Cd = 1.5f;
+//     ledc_set_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0, (uint32_t)duty);
+//     ledc_update_duty(LEDC_LOW_SPEED_MODE, LEDC_CHANNEL_0);
+// }
 
-    float Cd = (max_Cd - min_Cd)/70.0f * u + min_Cd;
-    Cd = MIN(max_Cd, MAX(min_Cd, Cd));
-
-    return Cd;
-}
-
-// this funnction predicts apogee of the rocket given current altitude, velocity, and control input
-float PredictApogee(float h, float v, float u) {
-
-  float dt_predict = 0.01f;   // slightly bigger for speed - smaller more accurate - doesnt have to be same as control loop
-  float Cd = GetCd(u); // replace with cfd lookup
-
-  while (v > 0.0f) {
-    rk4(&h, &v, 0.0f, Cd, dt_predict);
-  }
-
-  return h;
-}
-
-// this functions finds the control input that minimising the error between predicted apogee and target apogee
-// need to update to use either gradient descent or binary search for faster computation time
-float OptimiseControlInput(float h, float v, float u_prev) {
-
-  int iterations = 30; 
-  float min_objectiveVal = 1e9f;
-  float u_opt = u_prev;
-  float alpha = 0.5f;
-
-  for (int i = 0; i < iterations; i++) {
-
-    float u = (u_max - u_min)/((float)iterations - 1.0f) * (float)i;
-
-    float apogee = PredictApogee(h, v, u);
-
-    float objectiveVal = alpha * (href - apogee)*(href - apogee) + (1.0f - alpha) * (u - u_prev)*(u - u_prev);
-
-    if (objectiveVal < min_objectiveVal) {
-      min_objectiveVal = objectiveVal;
-        u_opt = u;
-    }
-  }
-
-  return u_opt;
-}
-
-// ---  embedded functions
-
-// this functions returns 1 if launch is detected
-// should use interrupt
-int LaunchDetected() {
-  return 1;
-}
-
-// this function returns 1 if coast phase has been detected
-// uses both accelerometer data and time since launch - can place weightings on each
-// - should use interrupt
-int CoastDetected() {
-    // need to update to use accelerometer
-  if (time_since_launch > (burn_time + active_time_offset)) {
-    return 1;
-  } else {
-    return 0;
-  }
-
-}
-
-// this function returns 1 if apogee is detected
-// should use interrupt
-int ApogeeDetected() {
-  if (v < 100 && h > 100)
-}
-
-// i want control loop to run at fixed frequency - using timer/interupt?
- 
-// need to log altitude, velocity, orientation, control input, predicted apogee, drag coefficent to sd card - ill do later
-
-
-
-// ---- main task ----
 void app_main(void) {
 
-  printf("rocket-mpc booting\n");
+  if (sim_status == 1) {
+    state.h = h_coast_start_sim;
+    state.v = v_coast_start_sim;
+  } else {
+    state.h = 0.0;
+    state.v = 0.0;
+  }
 
-  int simulate_status = 1; // IMPORTANT 
-  // if simulate_status = 1 then the loop uses fake sensor data from integrating state
-  // if simulate_status = 0 , then the loop uses real sensor data to predict apogee - THIS IS WHAT TO CHOOSE FOR REAL USE
+  printf("Phase 1: MPC test starting\n");
 
-  float h = 0.0f;
-  float v = 0.0f;
+  setup_timer();
+  // setup_servo();
 
-  float h_active = 0.0f;
-  float v_active= 0.0f;
+  vTaskDelay(pdMS_TO_TICKS(2000));
 
-  float t = 0.0f;
-  float dt = 0.02f;
+  // need to trigger this on launch interrupt
+  int launch_time = esp_timer_get_time();
+  int start_time;
+  int end_time;
 
-  float u = 0.0f;
-  float u_prev = 0.0f;
+    while (1) {
 
-  float Cd_active = Cd_unc;
+        if (control_flag) {
 
-  float time_since_launch = 0;
+            control_flag = 0;
 
-  while (1) {
+            // ---- simulate dynamics ----
+            rk4(&state.h, &state.v, 0.0f, 0.5f, m_final, dt);  // replace with sensor add some point
 
-    if (v < 0.0f && h > 100.0f && time_since_launch > 5.0) {
-        printf("Flight complete\n");
-        break;
+            // ---- run MPC ----
+            start_time = esp_timer_get_time();
+
+            u = OptimiseControlInput(state.h, state.v, u_prev);
+
+            end_time = esp_timer_get_time();
+
+            // ---- actuator ----
+            // set_servo(u);
+
+            u_prev = u;
+
+            // ---- debug ----
+            printf("h=%.2f v=%.2f u=%.2f dt_us=%d\n", state.h, state.v, u, (end_time - start_time));
+
+
+           // -- log to array for now
+           time_history[iteration] = start_time;
+           altitude_history[iteration] = state.h;
+           velocity_history[iteration] = state.v;
+           control_input_history[iteration] = u;
+           iteration++;
+        }
     }
 
-    float thrust_force = 0.0f; // TODO: replace with real thrust curve
-
-    // simulate
-    rk4(&h, &v, thrust_force, Cd_unc, dt);
-    rk4(&h_active, &v_active, thrust_force, Cd_active, dt);
-
-    if (t > CoastDetected()) {
-        u = OptimiseControlInput(h_active, v_active, u_prev);
-
-          // rate limit
-          float du = u - u_prev;
-          float u_dt_max = dt/0.2f*60.0f;
-
-           du = MAX(-u_dt_max, MIN(u_dt_max, du));
-
-          u = u_prev + du;
-          u_prev = u;
-
-          Cd_active = GetCd(u);
-    }
-
-    printf("t=%.2f h=%.2f v=%.2f h_active=%.2f v_active=%.2f u=%.2f\n", t, h, v, h_active, v_active, u);
-    t += dt;
-
-    vTaskDelay(pdMS_TO_TICKS((int)(dt*1000)));
+  for (int i = 0; i < iteration; i++) {
+    printf("t = %.2f, h=%.2f v=%.2f u=%.2f optimise_time = %d\n", time_history[i], altitude_history[i], velocity_history[i], control_input_history[i], (end_time - start_time));
   }
 }
+
+// need launch interrupt
+
+// apogee interrupt
+
+// coast phase interrupt
