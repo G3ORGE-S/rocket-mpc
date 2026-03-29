@@ -1,0 +1,18 @@
+#ifndef DYNAMICSNEW_H
+#define DYNAMICSNEW_H
+
+// ---- helpers ----
+float ABS(float a);
+float MIN(float a, float b);
+float MAX(float a, float b);
+float f1(float s1, float s2);
+float f2(float s1, float s2, float Ft, float Cd);
+void rk4(float *s1, float *s2, float Ft, float Cd, float dt);
+float GetCd(float u);
+float PredictApogee(float h, float v, float u);
+float OptimiseControlInput(float h, float v, float u_prev);
+int LaunchDetected();
+int CoastDetected();
+int ApogeeDetected();
+
+#endif
