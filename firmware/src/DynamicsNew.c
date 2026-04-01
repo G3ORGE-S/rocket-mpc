@@ -4,6 +4,7 @@
 #include "RocketVariables.h"
 #include "esp_timer.h"
 
+
 // ---- helpers ----
 float ABS(float a) { return (a < 0.0f) ? -a : a; }
 float MIN(float a, float b) { return (a < b) ? a : b; }
@@ -51,11 +52,11 @@ float GetCd(float u) {
 // this funnction predicts apogee of the rocket given current altitude, velocity, and control input
 float PredictApogee(float h_sim_predict, float v_sim_predict, float u) {
 
-  float dt_predict = 0.01f;   // slightly bigger for speed - smaller more accurate - doesnt have to be same as control loop
+  //dt   // slightly bigger for speed - smaller more accurate - doesnt have to be same as control loop
   float Cd = GetCd(u); // replace with cfd lookup
 
   while (v_sim_predict > 0.0f) {
-    rk4(&h_sim_predict, &v_sim_predict, 0.0f, Cd, m_final, dt_predict);
+    rk4(&h_sim_predict, &v_sim_predict, 0.0f, Cd, m_final, predict_dt);
   }
 
   return h_sim_predict;
@@ -65,7 +66,7 @@ float PredictApogee(float h_sim_predict, float v_sim_predict, float u) {
 // need to update to use either gradient descent or binary search for faster computation time
 float OptimiseControlInput(float h, float v, float u_prev) {
 
-  int iterations = 30; 
+  int iterations = 100; 
   float min_objectiveVal = 1e9f;
   float u_opt = u_prev;
   float alpha = 0.5f;
@@ -86,6 +87,100 @@ float OptimiseControlInput(float h, float v, float u_prev) {
 
   return u_opt;
 }
+
+
+float OptimiseControlInputBinarySearch(float h, float v, float u_prev) {
+  // need to use servo speed as constraint - optimisation will change alot
+  
+  int optimiser_array_length = 20;
+  float min_error = 500.0;
+  float u_opt = u_prev;
+
+  int L = 0;
+  int R = optimiser_array_length - 1;
+  int m;
+  while(1) {
+    if (L > R) {
+      return u_opt;
+    }
+
+    m = L + (int)(((float)R - (float)L)/2.0f);
+    float u = (u_max - u_min)/((float)optimiser_array_length - 1.0f) * (float)m;
+    float error = href - PredictApogee(h,v,u);
+    if (error < 0.0) {
+      if (ABS(error) < min_error) {
+        u_opt = u;
+      }
+      L = m + 1;
+    } else {
+      if (ABS(error) < min_error) {
+        u_opt = u;
+      }
+      R = m - 1;
+    }
+  }
+
+  return u_opt;
+}
+
+float OptimiseControlInputBinarySearchConstraint(float h, float v, float u_prev, int iteration) {
+  // need to use servo speed as constraint - optimisation will change alot
+  
+  int optimiser_array_length = 21;
+  float min_error = 500.0;
+  float u_opt = u_prev;
+
+  int L = 0;
+  int R = optimiser_array_length - 1;
+  int m;
+  int m_initial = L + (int)(((float)R - (float)L)/2.0f);
+  float udt_max = (60.0/0.2) * loop_dt; // need to update to include gear ratio
+
+  // float u_constrained_max = MIN(u_max,u_prev + udt_max);
+  // float u_constrained_min = MAX(0,u_prev - udt_max);
+
+  // debug print
+  // if (iteration == 0 || iteration == 1 || iteration == 2 || iteration == 3) {
+  //   printf("udt_max: %.3f , u_min = %.3f, umax = %.3f\n",udt_max, u_constrained_min, u_constrained_max);
+  // }
+  int count = 0;
+
+  while(1) {
+    if (L > R) {
+        printf("count: %d\n",count);
+
+      return u_opt;
+    }
+
+    m = L + (int)(((float)R - (float)L)/2.0f);
+    // float u = (u_constrained_max - u_constrained_min)/((float)optimiser_array_length - 1.0f) * (float)m + u_constrained_min;
+    // float u = (2.0*udt_max)/((float)optimiser_array_length) * ((float)m - m_initial) + u_prev;
+    float u = (2.0*udt_max/((float)(optimiser_array_length - 1))) * (float)(m - m_initial) + u_prev;
+
+    float error = href - PredictApogee(h,v,u);
+
+    if (error < 0.0) {
+      if (ABS(error) < min_error) {
+        u_opt = u;
+      }
+      L = m + 1;
+    } else {
+      if (ABS(error) < min_error) {
+        u_opt = u;
+      }
+      R = m - 1;
+    }
+    count++;
+  }
+
+  u_opt = MIN(u_max,MAX(u_min,u_opt));
+  printf("count: %d",count);
+  return u_opt;
+}
+
+
+
+
 
 // ---  embedded functions
 
@@ -113,7 +208,7 @@ int CoastDetected(int launch_time) {
 // should use interrupt
 int ApogeeDetected() {
   // need to update to only return 1 if velocity is held near 0 for certain time
-  if (state.v < 3.0 && state.h > 100.0) {
+  if (state.v < 0.5 && state.h > 100.0) {
     return 1;
   } else {
     return 0;

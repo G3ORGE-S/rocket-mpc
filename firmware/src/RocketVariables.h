@@ -12,6 +12,10 @@ extern float burn_time;
 extern float base_Cd;
 extern float Cd_active;
 
+// timestep
+extern float loop_dt;
+extern float predict_dt;
+
 // control
 extern float href;
 extern float u_max;

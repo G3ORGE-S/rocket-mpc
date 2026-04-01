@@ -16,14 +16,15 @@ float u = 0.0f;
 float u_prev = 0.0f;
 
 // params
-float dt = 0.02f; // 50 Hz
+// float dt = 0.02f; // 50 Hz
+// float dt = 0.015f; // 20 Hz
 
 // sim stuff 
 // inject h = 100m and v = 150m/s when coast detected  - NOT FOR REALTIME USE
 int sim_status = 1; // INJECTING SENSOR DATA - NOT FOR REAL FLIGHT USE
 
-float h_coast_start_sim = 100.0f;
-float v_coast_start_sim = 150.0f;
+float h_coast_start_sim = 120.0f;
+float v_coast_start_sim = 105.3f;
 
 
 // logging
@@ -32,6 +33,10 @@ int iteration = 0;
 float altitude_history[MAX_SIZE];
 float velocity_history[MAX_SIZE];
 float control_input_history[MAX_SIZE];
+float predicted_apogee_history[MAX_SIZE];
+float optimise_time_history[MAX_SIZE];
+float loop_time_history[MAX_SIZE];
+
 float time_history[MAX_SIZE];
 
 // ---- TIMER ISR ----
@@ -50,7 +55,10 @@ void setup_timer() {
     esp_timer_create(&timer_args, &timer);
 
     // 20 ms = 50 Hz
-    esp_timer_start_periodic(timer, 20000);
+    // esp_timer_start_periodic(timer, 20000);
+
+    esp_timer_start_periodic(timer, loop_dt*1000000.0);
+
 }
 
 // void setup_servo() {
@@ -105,24 +113,36 @@ void app_main(void) {
 
   // need to trigger this on launch interrupt
   int launch_time = esp_timer_get_time();
-  int start_time;
-  int end_time;
+  int start_time = 0;
+  int end_time = 0;
+
+  float h_pred_initial = PredictApogee(state.h,state.v,0);
 
     while (1) {
 
         if (control_flag) {
 
+            int loop_start_time = esp_timer_get_time();
+
             control_flag = 0;
 
+            if (ApogeeDetected()) {
+                break;
+            }
+
             // ---- simulate dynamics ----
-            rk4(&state.h, &state.v, 0.0f, 0.5f, m_final, dt);  // replace with sensor add some point
+            rk4(&state.h, &state.v, 0.0f, GetCd(u), m_final, loop_dt);  // replace with sensor add some point
 
             // ---- run MPC ----
             start_time = esp_timer_get_time();
 
-            u = OptimiseControlInput(state.h, state.v, u_prev);
+            // u = OptimiseControlInput(state.h, state.v, u_prev);
+            // u = OptimiseControlInputBinarySearch(state.h, state.v, u_prev);
+            u = OptimiseControlInputBinarySearchConstraint(state.h, state.v, u_prev,iteration);
 
             end_time = esp_timer_get_time();
+
+            float h_pred = PredictApogee(state.h,state.v,u);
 
             // ---- actuator ----
             // set_servo(u);
@@ -130,20 +150,27 @@ void app_main(void) {
             u_prev = u;
 
             // ---- debug ----
-            printf("h=%.2f v=%.2f u=%.2f dt_us=%d\n", state.h, state.v, u, (end_time - start_time));
-
+            // if (iteration == 0 || iteration == 1 || iteration == 2 || iteration == 3|| iteration == 4|| iteration == 5|| iteration == 6|| iteration == 7|| iteration == 8|| iteration == 9|| iteration == 10|| iteration == 11) {
+        
+             printf("h=%.3f v=%.2f u=%.2f dt_ms=%.3f\n", state.h, state.v, u, (float)(end_time - start_time)/1000.0f);
+            // }
+            int loop_end_time = esp_timer_get_time();
 
            // -- log to array for now
-           time_history[iteration] = start_time;
+           time_history[iteration] = loop_start_time;
            altitude_history[iteration] = state.h;
            velocity_history[iteration] = state.v;
            control_input_history[iteration] = u;
+           optimise_time_history[iteration] = (float)(end_time - start_time)/1000.0f;
+           loop_time_history[iteration] = (float)(loop_end_time - loop_start_time)/1000.0f;
+           predicted_apogee_history[iteration] = h_pred;
+         
            iteration++;
         }
     }
-
+  printf("Predicted apogee inital: %.3f\n",h_pred_initial);
   for (int i = 0; i < iteration; i++) {
-    printf("t = %.2f, h=%.2f v=%.2f u=%.2f optimise_time = %d\n", time_history[i], altitude_history[i], velocity_history[i], control_input_history[i], (end_time - start_time));
+    printf("t = %.3f, h=%.2f v=%.2f u=%.2f h_pred = %.2f optimise_time(ms) = %.3f loop time(ms) = %.3f\n", time_history[i]/1000000.f, altitude_history[i], velocity_history[i], control_input_history[i], predicted_apogee_history[i], optimise_time_history[i], loop_time_history[i]);
   }
 }
 

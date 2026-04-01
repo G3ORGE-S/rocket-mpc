@@ -14,5 +14,7 @@ float OptimiseControlInput(float h, float v, float u_prev);
 int LaunchDetected();
 int CoastDetected();
 int ApogeeDetected();
+float OptimiseControlInputBinarySearch(float h, float v, float u_prev);
+float OptimiseControlInputBinarySearchConstraint(float h, float v, float u_prev,int iteration);
 
 #endif

@@ -11,10 +11,16 @@ float burn_time = 1.8f;
 float base_Cd = 0.5f;
 float Cd_active = 0.5f;
 
+// time steps
+float loop_dt = 0.015;
+float predict_dt = 0.02;
+
 // control
 float href = 475.0f;
 float u_max = 70.0f;
 float u_min = 0.0f;
+
+
 
 float active_time_offset = 0.5f;
 
