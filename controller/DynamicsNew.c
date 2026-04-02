@@ -50,6 +50,8 @@ float GetCd(float u) {
 }
 
 // this funnction predicts apogee of the rocket given current altitude, velocity, and control input
+
+// neeed to improve this to take into account when the airbrakes will actually be at given deployment (lag)
 float PredictApogee(float h_sim_predict, float v_sim_predict, float u) {
 
   //dt   // slightly bigger for speed - smaller more accurate - doesnt have to be same as control loop
@@ -61,6 +63,7 @@ float PredictApogee(float h_sim_predict, float v_sim_predict, float u) {
 
   return h_sim_predict;
 }
+
 
 // this functions finds the control input that minimising the error between predicted apogee and target apogee
 // need to update to use either gradient descent or binary search for faster computation time
@@ -88,7 +91,9 @@ float OptimiseControlInput(float h, float v, float u_prev) {
   return u_opt;
 }
 
-
+// this optimiser is run at each timestep to find the optimal control input 
+// that minimises error between href and predicted apogee
+// it uses binary search
 float OptimiseControlInputBinarySearch(float h, float v, float u_prev) {
   // need to use servo speed as constraint - optimisation will change alot
   
@@ -123,6 +128,7 @@ float OptimiseControlInputBinarySearch(float h, float v, float u_prev) {
   return u_opt;
 }
 
+// this optimiser does the same as above but takes into acconut servo speed limits
 float OptimiseControlInputBinarySearchConstraint(float h, float v, float u_prev, int iteration) {
   // need to use servo speed as constraint - optimisation will change alot
   
